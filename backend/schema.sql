@@ -24,6 +24,10 @@ CREATE TABLE rental_orders (
   payable_amount NUMERIC(10,2) NOT NULL DEFAULT 0,
   cancel_fee NUMERIC(10,2) NOT NULL DEFAULT 0,
   settlement_note TEXT NOT NULL DEFAULT '',
+  payment_status TEXT NOT NULL DEFAULT 'unconfirmed' CHECK (payment_status IN ('unconfirmed','confirmed')),
+  received_amount NUMERIC(10,2) NOT NULL DEFAULT 0,
+  payment_date TEXT,
+  payment_remark TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -54,6 +58,33 @@ CREATE TABLE order_events (
 CREATE INDEX idx_rental_orders_status ON rental_orders(status);
 CREATE INDEX idx_rental_orders_event_date ON rental_orders(start_date, end_date);
 CREATE INDEX idx_order_events_order_time ON order_events(order_id, created_at);
+
+CREATE TABLE payment_records (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL REFERENCES rental_orders(id) ON DELETE CASCADE,
+  received_amount NUMERIC(10,2) NOT NULL CHECK (received_amount >= 0),
+  payment_date TEXT NOT NULL,
+  difference NUMERIC(10,2) NOT NULL DEFAULT 0,
+  remark TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_payment_records_order ON payment_records(order_id);
+CREATE INDEX idx_payment_records_date ON payment_records(payment_date);
+
+CREATE TABLE correction_requests (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL REFERENCES rental_orders(id) ON DELETE CASCADE,
+  original_received NUMERIC(10,2) NOT NULL,
+  new_received NUMERIC(10,2) NOT NULL CHECK (new_received >= 0),
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+  created_at TEXT NOT NULL,
+  approved_at TEXT
+);
+
+CREATE INDEX idx_correction_requests_order ON correction_requests(order_id);
+CREATE INDEX idx_correction_requests_status ON correction_requests(status);
 
 INSERT INTO equipment (id, name, stock, available, daily_rate, replacement_fee) VALUES
 ('truss-01', '铝合金灯架套装', 18, 18, 320.00, 1800.00),

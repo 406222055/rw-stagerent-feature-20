@@ -56,6 +56,34 @@ type Event struct {
 	Note   string `json:"note"`
 }
 
+type PaymentStatus string
+
+const (
+	PaymentUnconfirmed PaymentStatus = "unconfirmed"
+	PaymentConfirmed   PaymentStatus = "confirmed"
+)
+
+type PaymentRecord struct {
+	ID             string  `json:"id"`
+	OrderID        string  `json:"orderId"`
+	ReceivedAmount float64 `json:"receivedAmount"`
+	PaymentDate    string  `json:"paymentDate"`
+	Difference     float64 `json:"difference"`
+	Remark         string  `json:"remark"`
+	CreatedAt      string  `json:"createdAt"`
+}
+
+type CorrectionRequest struct {
+	ID               string  `json:"id"`
+	OrderID          string  `json:"orderId"`
+	OriginalReceived float64 `json:"originalReceived"`
+	NewReceived      float64 `json:"newReceived"`
+	Reason           string  `json:"reason"`
+	Status           string  `json:"status"`
+	CreatedAt        string  `json:"createdAt"`
+	ApprovedAt       string  `json:"approvedAt"`
+}
+
 type Order struct {
 	ID             string          `json:"id"`
 	ClientName     string          `json:"clientName"`
@@ -78,12 +106,20 @@ type Order struct {
 	Events         []Event         `json:"events"`
 	CreatedAt      string          `json:"createdAt"`
 	UpdatedAt      string          `json:"updatedAt"`
+	PaymentStatus  PaymentStatus   `json:"paymentStatus"`
+	ReceivedAmount float64         `json:"receivedAmount"`
+	PaymentDate    string          `json:"paymentDate"`
+	PaymentRemark  string          `json:"paymentRemark"`
 }
 
 type StoreData struct {
-	NextID    int         `json:"nextId"`
-	Inventory []Equipment `json:"inventory"`
-	Orders    []Order     `json:"orders"`
+	NextID             int                 `json:"nextId"`
+	Inventory          []Equipment         `json:"inventory"`
+	Orders             []Order             `json:"orders"`
+	PaymentRecords     []PaymentRecord     `json:"paymentRecords"`
+	CorrectionRequests []CorrectionRequest `json:"correctionRequests"`
+	NextPaymentID      int                 `json:"nextPaymentId"`
+	NextCorrectionID   int                 `json:"nextCorrectionId"`
 }
 
 type App struct {
@@ -120,16 +156,52 @@ type CancelRequest struct {
 }
 
 type Dashboard struct {
-	ActiveOrders int     `json:"activeOrders"`
-	ToSettle     int     `json:"toSettle"`
-	MonthlyDue   float64 `json:"monthlyDue"`
-	DepositHeld  float64 `json:"depositHeld"`
+	ActiveOrders    int     `json:"activeOrders"`
+	ToSettle        int     `json:"toSettle"`
+	MonthlyDue      float64 `json:"monthlyDue"`
+	DepositHeld     float64 `json:"depositHeld"`
+	UnconfirmedPaid int     `json:"unconfirmedPaid"`
 }
 
 type Overview struct {
-	Inventory []Equipment `json:"inventory"`
-	Orders    []Order     `json:"orders"`
-	Dashboard Dashboard   `json:"dashboard"`
+	Inventory          []Equipment         `json:"inventory"`
+	Orders             []Order             `json:"orders"`
+	Dashboard          Dashboard           `json:"dashboard"`
+	PaymentRecords     []PaymentRecord     `json:"paymentRecords"`
+	CorrectionRequests []CorrectionRequest `json:"correctionRequests"`
+}
+
+type ConfirmPaymentRequest struct {
+	OrderID        string  `json:"orderId"`
+	ReceivedAmount float64 `json:"receivedAmount"`
+	PaymentDate    string  `json:"paymentDate"`
+	Remark         string  `json:"remark"`
+}
+
+type BatchConfirmPaymentRequest struct {
+	Items []ConfirmPaymentRequest `json:"items"`
+}
+
+type CorrectionRequestReq struct {
+	OrderID     string  `json:"orderId"`
+	NewReceived float64 `json:"newReceived"`
+	Reason      string  `json:"reason"`
+}
+
+type ApproveCorrectionRequest struct {
+	Approved bool   `json:"approved"`
+	Note     string `json:"note"`
+}
+
+type ReconciliationSummary struct {
+	Month              string  `json:"month"`
+	TotalReceivable    float64 `json:"totalReceivable"`
+	TotalReceived      float64 `json:"totalReceived"`
+	OutstandingBalance float64 `json:"outstandingBalance"`
+	ConfirmedCount     int     `json:"confirmedCount"`
+	UnconfirmedCount   int     `json:"unconfirmedCount"`
+	ShortageCount      int     `json:"shortageCount"`
+	Orders             []Order `json:"orders"`
 }
 
 func main() {
@@ -142,6 +214,11 @@ func main() {
 	mux.HandleFunc("/api/overview", app.handleOverview)
 	mux.HandleFunc("/api/orders", app.handleOrders)
 	mux.HandleFunc("/api/orders/", app.handleOrderAction)
+	mux.HandleFunc("/api/payments/confirm", app.handleConfirmPayment)
+	mux.HandleFunc("/api/payments/batch-confirm", app.handleBatchConfirmPayment)
+	mux.HandleFunc("/api/payments/reconciliation", app.handleReconciliation)
+	mux.HandleFunc("/api/corrections", app.handleCorrections)
+	mux.HandleFunc("/api/corrections/", app.handleCorrectionAction)
 	mux.Handle("/", http.FileServer(http.Dir(filepath.Join(baseDir, "..", "frontend"))))
 	log.Printf("stage-rent listening on http://%s", listenAddr)
 	if err := http.ListenAndServe(listenAddr, mux); err != nil {
@@ -194,6 +271,12 @@ func (a *App) load() error {
 	if a.data.NextID == 0 {
 		a.data.NextID = len(a.data.Orders) + 1
 	}
+	if a.data.NextPaymentID == 0 {
+		a.data.NextPaymentID = len(a.data.PaymentRecords) + 1
+	}
+	if a.data.NextCorrectionID == 0 {
+		a.data.NextCorrectionID = len(a.data.CorrectionRequests) + 1
+	}
 	return nil
 }
 
@@ -208,7 +291,9 @@ func (a *App) saveLocked() error {
 func seedData() StoreData {
 	now := time.Now().Format(time.RFC3339)
 	return StoreData{
-		NextID: 3,
+		NextID:           3,
+		NextPaymentID:    1,
+		NextCorrectionID: 1,
 		Inventory: []Equipment{
 			{ID: "truss-01", Name: "铝合金灯架套装", Stock: 18, Available: 16, DailyRate: 320, ReplacementFee: 1800},
 			{ID: "beam-01", Name: "光束灯", Stock: 30, Available: 26, DailyRate: 180, ReplacementFee: 2600},
@@ -220,17 +305,19 @@ func seedData() StoreData {
 				ID: "SR-0001", ClientName: "青橙会展", EventName: "新品发布会", StartDate: todayPlus(1), EndDate: todayPlus(3),
 				Status: StatusOutbound, Deposit: 6000, TransportFee: 800, SetupFee: 1500, Discount: 300,
 				Lines:     []EquipmentLine{{EquipmentID: "truss-01", Quantity: 2}, {EquipmentID: "beam-01", Quantity: 4}},
-				CreatedAt: now, UpdatedAt: now,
+				CreatedAt: now, UpdatedAt: now, PaymentStatus: PaymentUnconfirmed,
 				Events: []Event{{At: now, Action: "创建订单", Note: "客户已支付押金"}, {At: now, Action: "确认出库", Note: "设备已锁定库存"}},
 			},
 			{
 				ID: "SR-0002", ClientName: "南桥剧场", EventName: "小剧场巡演", StartDate: todayPlus(-4), EndDate: todayPlus(-2),
 				Status: StatusReturned, Deposit: 9000, TransportFee: 1200, SetupFee: 2600, Discount: 0,
 				Lines:     []EquipmentLine{{EquipmentID: "audio-01", Quantity: 2}, {EquipmentID: "led-01", Quantity: 8}},
-				DamageFee: 900, OverdueFee: 0, CreatedAt: now, UpdatedAt: now,
+				DamageFee: 900, OverdueFee: 0, CreatedAt: now, UpdatedAt: now, PaymentStatus: PaymentUnconfirmed,
 				Events: []Event{{At: now, Action: "创建订单", Note: "巡演设备租赁"}, {At: now, Action: "确认出库", Note: "现场已签收"}, {At: now, Action: "归还登记", Note: "1 块 LED 屏模块破损"}},
 			},
 		},
+		PaymentRecords:     []PaymentRecord{},
+		CorrectionRequests: []CorrectionRequest{},
 	}
 }
 
@@ -246,7 +333,13 @@ func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.recalculateAllLocked()
-	writeJSON(w, Overview{Inventory: a.data.Inventory, Orders: sortedOrders(a.data.Orders), Dashboard: a.dashboardLocked()})
+	writeJSON(w, Overview{
+		Inventory:          a.data.Inventory,
+		Orders:             sortedOrders(a.data.Orders),
+		Dashboard:          a.dashboardLocked(),
+		PaymentRecords:     a.data.PaymentRecords,
+		CorrectionRequests: a.data.CorrectionRequests,
+	})
 }
 
 func (a *App) handleOrders(w http.ResponseWriter, r *http.Request) {
@@ -425,8 +518,9 @@ func (a *App) settleLocked(index int, req SettleRequest) error {
 		return errors.New("只有已归还订单可以结算")
 	}
 	order.SettlementNote = strings.TrimSpace(req.Note)
+	order.PaymentStatus = PaymentUnconfirmed
 	a.recalculateOrderLocked(order)
-	a.updateStatusLocked(order, StatusSettled, "完成结算", "已计算应收和押金退还")
+	a.updateStatusLocked(order, StatusSettled, "完成结算", "已计算应收和押金退还，待收款确认")
 	return a.saveLocked()
 }
 
@@ -536,6 +630,9 @@ func (a *App) dashboardLocked() Dashboard {
 			d.MonthlyDue += order.PayableAmount
 		case StatusSettled:
 			d.MonthlyDue += order.PayableAmount
+			if order.PaymentStatus == PaymentUnconfirmed {
+				d.UnconfirmedPaid++
+			}
 		}
 	}
 	d.MonthlyDue = round(d.MonthlyDue)
@@ -630,6 +727,323 @@ func writeError(w http.ResponseWriter, status int, message string) {
 func parseAmount(value string) float64 {
 	amount, _ := strconv.ParseFloat(value, 64)
 	return amount
+}
+
+func (a *App) handleConfirmPayment(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "只支持 POST")
+		return
+	}
+	var req ConfirmPaymentRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式不正确")
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.confirmPaymentLocked(req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := a.saveLocked(); err != nil {
+		writeError(w, http.StatusInternalServerError, "保存失败")
+		return
+	}
+	index := a.findOrderIndexLocked(req.OrderID)
+	writeJSON(w, a.data.Orders[index])
+}
+
+func (a *App) confirmPaymentLocked(req ConfirmPaymentRequest) error {
+	index := a.findOrderIndexLocked(req.OrderID)
+	if index < 0 {
+		return errors.New("订单不存在")
+	}
+	order := &a.data.Orders[index]
+	if order.Status != StatusSettled {
+		return errors.New("只有已结算订单可以确认收款")
+	}
+	if order.PaymentStatus == PaymentConfirmed {
+		return errors.New("该订单已确认收款，如需修改请走修正申请流程")
+	}
+	if req.ReceivedAmount < 0 {
+		return errors.New("实收金额不能为负数")
+	}
+	if req.PaymentDate == "" {
+		req.PaymentDate = time.Now().Format("2006-01-02")
+	}
+	if _, err := time.Parse("2006-01-02", req.PaymentDate); err != nil {
+		return errors.New("收款日期格式不正确")
+	}
+	difference := round(req.ReceivedAmount - order.PayableAmount)
+	order.ReceivedAmount = round(req.ReceivedAmount)
+	order.PaymentDate = req.PaymentDate
+	order.PaymentRemark = strings.TrimSpace(req.Remark)
+	order.PaymentStatus = PaymentConfirmed
+	now := time.Now().Format(time.RFC3339)
+	order.UpdatedAt = now
+	order.Events = append(order.Events, Event{
+		At:     now,
+		Action: "收款确认",
+		Note:   fmt.Sprintf("实收 %s，应收 %s，差额 %s", formatMoney(req.ReceivedAmount), formatMoney(order.PayableAmount), formatMoney(difference)),
+	})
+	record := PaymentRecord{
+		ID:             fmt.Sprintf("PAY-%04d", a.data.NextPaymentID),
+		OrderID:        req.OrderID,
+		ReceivedAmount: round(req.ReceivedAmount),
+		PaymentDate:    req.PaymentDate,
+		Difference:     difference,
+		Remark:         strings.TrimSpace(req.Remark),
+		CreatedAt:      now,
+	}
+	a.data.PaymentRecords = append(a.data.PaymentRecords, record)
+	a.data.NextPaymentID++
+	return nil
+}
+
+func (a *App) handleBatchConfirmPayment(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "只支持 POST")
+		return
+	}
+	var req BatchConfirmPaymentRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式不正确")
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var errorsList []string
+	for i, item := range req.Items {
+		index := a.findOrderIndexLocked(item.OrderID)
+		if index < 0 {
+			errorsList = append(errorsList, fmt.Sprintf("第%d项：订单 %s 不存在", i+1, item.OrderID))
+			continue
+		}
+		order := a.data.Orders[index]
+		if order.Status != StatusSettled {
+			errorsList = append(errorsList, fmt.Sprintf("第%d项：订单 %s 不是已结算状态", i+1, item.OrderID))
+			continue
+		}
+		if order.PaymentStatus == PaymentConfirmed {
+			errorsList = append(errorsList, fmt.Sprintf("第%d项：订单 %s 已确认收款", i+1, item.OrderID))
+			continue
+		}
+		if item.ReceivedAmount <= 0 {
+			errorsList = append(errorsList, fmt.Sprintf("第%d项：订单 %s 未填写实收金额", i+1, item.OrderID))
+			continue
+		}
+	}
+	if len(errorsList) > 0 {
+		writeJSON(w, map[string]interface{}{
+			"success": false,
+			"errors":  errorsList,
+		})
+		return
+	}
+	for _, item := range req.Items {
+		if err := a.confirmPaymentLocked(item); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if err := a.saveLocked(); err != nil {
+		writeError(w, http.StatusInternalServerError, "保存失败")
+		return
+	}
+	writeJSON(w, map[string]interface{}{
+		"success": true,
+		"message": fmt.Sprintf("成功确认 %d 笔收款", len(req.Items)),
+	})
+}
+
+func (a *App) handleReconciliation(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "只支持 GET")
+		return
+	}
+	month := r.URL.Query().Get("month")
+	if month == "" {
+		month = time.Now().Format("2006-01")
+	}
+	if _, err := time.Parse("2006-01", month); err != nil {
+		writeError(w, http.StatusBadRequest, "月份格式不正确，请使用 YYYY-MM 格式")
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.recalculateAllLocked()
+	var summary ReconciliationSummary
+	summary.Month = month
+	for _, order := range a.data.Orders {
+		if order.Status != StatusSettled {
+			continue
+		}
+		orderMonth := order.EndDate[:7]
+		if orderMonth != month {
+			continue
+		}
+		summary.Orders = append(summary.Orders, order)
+		summary.TotalReceivable += order.PayableAmount
+		if order.PaymentStatus == PaymentConfirmed {
+			summary.TotalReceived += order.ReceivedAmount
+			summary.ConfirmedCount++
+			diff := order.ReceivedAmount - order.PayableAmount
+			if diff < 0 {
+				summary.ShortageCount++
+			}
+		} else {
+			summary.UnconfirmedCount++
+		}
+	}
+	summary.TotalReceivable = round(summary.TotalReceivable)
+	summary.TotalReceived = round(summary.TotalReceived)
+	summary.OutstandingBalance = round(summary.TotalReceivable - summary.TotalReceived)
+	sort.Slice(summary.Orders, func(i, j int) bool { return summary.Orders[i].ID > summary.Orders[j].ID })
+	writeJSON(w, summary)
+}
+
+func (a *App) handleCorrections(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		writeJSON(w, a.data.CorrectionRequests)
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "只支持 POST 或 GET")
+		return
+	}
+	var req CorrectionRequestReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式不正确")
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	index := a.findOrderIndexLocked(req.OrderID)
+	if index < 0 {
+		writeError(w, http.StatusBadRequest, "订单不存在")
+		return
+	}
+	order := &a.data.Orders[index]
+	if order.PaymentStatus != PaymentConfirmed {
+		writeError(w, http.StatusBadRequest, "只有已确认收款的订单可以申请修正")
+		return
+	}
+	if req.NewReceived < 0 {
+		writeError(w, http.StatusBadRequest, "新实收金额不能为负数")
+		return
+	}
+	if strings.TrimSpace(req.Reason) == "" {
+		writeError(w, http.StatusBadRequest, "请填写修正原因")
+		return
+	}
+	now := time.Now().Format(time.RFC3339)
+	correction := CorrectionRequest{
+		ID:               fmt.Sprintf("CORR-%04d", a.data.NextCorrectionID),
+		OrderID:          req.OrderID,
+		OriginalReceived: order.ReceivedAmount,
+		NewReceived:      round(req.NewReceived),
+		Reason:           strings.TrimSpace(req.Reason),
+		Status:           "pending",
+		CreatedAt:        now,
+	}
+	a.data.CorrectionRequests = append(a.data.CorrectionRequests, correction)
+	a.data.NextCorrectionID++
+	order.Events = append(order.Events, Event{
+		At:     now,
+		Action: "提交修正申请",
+		Note:   fmt.Sprintf("原实收 %s，申请修正为 %s，原因：%s", formatMoney(order.ReceivedAmount), formatMoney(req.NewReceived), req.Reason),
+	})
+	if err := a.saveLocked(); err != nil {
+		writeError(w, http.StatusInternalServerError, "保存失败")
+		return
+	}
+	writeJSON(w, correction)
+}
+
+func (a *App) handleCorrectionAction(w http.ResponseWriter, r *http.Request) {
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/corrections/"), "/")
+	if len(parts) != 2 {
+		writeError(w, http.StatusNotFound, "修正申请操作不存在")
+		return
+	}
+	id, action := parts[0], parts[1]
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	corrIndex := -1
+	for i, corr := range a.data.CorrectionRequests {
+		if corr.ID == id {
+			corrIndex = i
+			break
+		}
+	}
+	if corrIndex < 0 {
+		writeError(w, http.StatusNotFound, "修正申请不存在")
+		return
+	}
+	correction := &a.data.CorrectionRequests[corrIndex]
+	if correction.Status != "pending" {
+		writeError(w, http.StatusBadRequest, "该申请已处理，不能重复审批")
+		return
+	}
+	if action != "approve" && action != "reject" {
+		writeError(w, http.StatusNotFound, "操作不存在")
+		return
+	}
+	var req ApproveCorrectionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式不正确")
+		return
+	}
+	orderIndex := a.findOrderIndexLocked(correction.OrderID)
+	if orderIndex < 0 {
+		writeError(w, http.StatusBadRequest, "关联订单不存在")
+		return
+	}
+	order := &a.data.Orders[orderIndex]
+	now := time.Now().Format(time.RFC3339)
+	if action == "approve" && req.Approved {
+		correction.Status = "approved"
+		correction.ApprovedAt = now
+		oldDiff := round(order.ReceivedAmount - order.PayableAmount)
+		order.ReceivedAmount = correction.NewReceived
+		newDiff := round(order.ReceivedAmount - order.PayableAmount)
+		order.Events = append(order.Events, Event{
+			At:     now,
+			Action: "修正申请已通过",
+			Note:   fmt.Sprintf("实收从 %s 修正为 %s，差额从 %s 变为 %s，备注：%s", formatMoney(correction.OriginalReceived), formatMoney(correction.NewReceived), formatMoney(oldDiff), formatMoney(newDiff), req.Note),
+		})
+		recordIndex := -1
+		for i, r := range a.data.PaymentRecords {
+			if r.OrderID == correction.OrderID {
+				recordIndex = i
+				break
+			}
+		}
+		if recordIndex >= 0 {
+			a.data.PaymentRecords[recordIndex].ReceivedAmount = correction.NewReceived
+			a.data.PaymentRecords[recordIndex].Difference = newDiff
+			a.data.PaymentRecords[recordIndex].Remark += fmt.Sprintf("；修正：%s", req.Note)
+		}
+	} else {
+		correction.Status = "rejected"
+		correction.ApprovedAt = now
+		order.Events = append(order.Events, Event{
+			At:     now,
+			Action: "修正申请已驳回",
+			Note:   fmt.Sprintf("原因：%s", req.Note),
+		})
+	}
+	if err := a.saveLocked(); err != nil {
+		writeError(w, http.StatusInternalServerError, "保存失败")
+		return
+	}
+	writeJSON(w, correction)
+}
+
+func formatMoney(v float64) string {
+	return fmt.Sprintf("%.2f", v)
 }
 
 var _ = parseAmount
