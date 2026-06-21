@@ -91,6 +91,8 @@ async function loadOverview() {
     renderPaymentOrders();
   } else if (state.currentTab === "corrections") {
     renderCorrections();
+  } else if (state.currentTab === "reconciliation") {
+    await loadReconciliation();
   }
 }
 

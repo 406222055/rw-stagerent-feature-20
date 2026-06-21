@@ -1,5 +1,5 @@
 {
-  "nextId": 3,
+  "nextId": 4,
   "inventory": [
     {
       "id": "truss-01",
@@ -193,6 +193,93 @@
       "receivedAmount": 9000,
       "paymentDate": "2026-06-21",
       "paymentRemark": "??????"
+    },
+    {
+      "id": "SR-0003",
+      "clientName": "TestClient691",
+      "eventName": "SyncTest",
+      "startDate": "2026-06-20",
+      "endDate": "2026-06-22",
+      "status": "settled",
+      "deposit": 2000,
+      "transportFee": 300,
+      "setupFee": 500,
+      "discount": 100,
+      "lines": [
+        {
+          "equipmentId": "beam-01",
+          "quantity": 4
+        },
+        {
+          "equipmentId": "truss-01",
+          "quantity": 2
+        }
+      ],
+      "charges": [
+        {
+          "label": "设备租金",
+          "amount": 4080
+        },
+        {
+          "label": "运输费",
+          "amount": 300
+        },
+        {
+          "label": "搭建费",
+          "amount": 500
+        },
+        {
+          "label": "损耗扣款",
+          "amount": 0
+        },
+        {
+          "label": "逾期费",
+          "amount": 0
+        },
+        {
+          "label": "优惠减免",
+          "amount": -100
+        }
+      ],
+      "damageFee": 0,
+      "overdueFee": 0,
+      "refundAmount": 0,
+      "payableAmount": 4780,
+      "cancelFee": 0,
+      "settlementNote": "",
+      "events": [
+        {
+          "at": "2026-06-21T16:19:28+08:00",
+          "action": "创建订单",
+          "note": "订单待出库，库存尚未扣减"
+        },
+        {
+          "at": "2026-06-21T16:19:28+08:00",
+          "action": "确认出库",
+          "note": "设备已锁定库存"
+        },
+        {
+          "at": "2026-06-21T16:19:28+08:00",
+          "action": "归还登记",
+          "note": "设备已归还，库存已恢复"
+        },
+        {
+          "at": "2026-06-21T16:19:28+08:00",
+          "action": "完成结算",
+          "note": "已计算应收和押金退还，待收款确认"
+        },
+        {
+          "at": "2026-06-21T16:19:28+08:00",
+          "action": "收款确认",
+          "note": "实收 4580.00，应收 4780.00，差额 -200.00"
+        }
+      ],
+      "createdAt": "2026-06-21T16:19:28+08:00",
+      "updatedAt": "2026-06-21T16:19:28+08:00",
+      "paymentStatus": "confirmed",
+      "receivedAmount": 4580,
+      "paymentDate": "2026-06-21",
+      "paymentRemark": "Test short 200"
     }
   ],
   "paymentRecords": [
@@ -204,9 +291,18 @@
       "difference": -560,
       "remark": "??????",
       "createdAt": "2026-06-21T15:58:48+08:00"
+    },
+    {
+      "id": "PAY-0002",
+      "orderId": "SR-0003",
+      "receivedAmount": 4580,
+      "paymentDate": "2026-06-21",
+      "difference": -200,
+      "remark": "Test short 200",
+      "createdAt": "2026-06-21T16:19:28+08:00"
     }
   ],
   "correctionRequests": [],
-  "nextPaymentId": 2,
+  "nextPaymentId": 3,
   "nextCorrectionId": 1
 }
